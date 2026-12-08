@@ -2783,6 +2783,17 @@ local MISSILE_SPEED = 150     -- studs per second
 local MISSILE_RANGE = 450     -- studs before it explodes in the air
 local M1_END_AT = 1.35        -- the M1 anim is cut here (the missile leaves at ~0.58s)
 local MECH_COLLISION = true   -- the mech body is solid (false = old no-collide mech)
+-- slim collider: the big mesh (wings, backpack, feet) never collides, only this torso/leg column does
+local COL_WIDTH = 8              -- torso width, left/right
+local COL_DEPTH = 6              -- torso depth, front/back
+local LEG_WIDTH = 3.6            -- each leg, left/right
+local LEG_DEPTH = 5              -- each leg, front/back
+local COL_Z = -4                 -- collider offset inside the mesh (0 = mesh center, negative = toward the front)
+local COL_BOTTOM_CLEAR = 4       -- the collider starts this many studs above the feet, so small ledges pass under it
+-- step assist: walk up ledges up to STEP_MAX studs high
+local STEP_ASSIST = true
+local STEP_MAX = 7
+local STEP_REACH = 4
 
 -- ground punch (anim 2 is 2.2s long, the fist lands around 0.72s)
 local PUNCH_WHOOSH_AT = 0.30
@@ -26090,6 +26101,8 @@ local actEvents = {
 		{ t = 4.72, fn = function()
 			if not cur.hrp then return end
 			playTrio(SFX_INTRO_LAND)
+			playSfx(SFX_LAND, 4, 1, "intro2")           -- extra landing sound
+			playSfx("rbxassetid://12296194961", 4, 1, "intro2")   -- ground impact
 			doHit(INTRO_LAND, groundNow())
 		end },
 		{ t = 6.15, fn = function()
@@ -26110,7 +26123,13 @@ local actEvents = {
 			spawnFx("flash", cur.hrp.Position, 3)
 			shake = math.max(shake, 0.7)
 		end },
-		{ t = 6.14, fn = function() if cur.hrp then playTrio(SFX_INTRO_LAND); doHit(INTRO_LAND, groundNow()) end end },
+		{ t = 6.14, fn = function()
+			if not cur.hrp then return end
+			playTrio(SFX_INTRO_LAND)
+			playSfx(SFX_LAND, 4, 1, "intro")           -- extra landing sound
+			playSfx("rbxassetid://12296194961", 4, 1, "intro")    -- ground impact
+			doHit(INTRO_LAND, groundNow())
+		end },
 	},
 }
 for i = 1, PACK_MISSILES do
@@ -26214,13 +26233,9 @@ local function onLand(airTime, kind)
 	local hrp = cur.hrp
 	if not hrp then return end
 	kind = kind or "land"
-	FXC.snd(kind, SFX_LAND, 4, 1)
+	-- landing sound removed on purpose
 	shake = math.max(shake, math.min(0.2 + airTime * 0.3, 0.9))
-	if airTime >= HEAVY_LAND then
-		FXC.ctx = kind
-		spawnFx("imp2", groundAt(hrp.Position, 2), 5)
-		FXC.ctx = nil
-	end
+	-- landing VFX removed on purpose (the landing sound and the camera shake stay)
 end
 
 -- ===== flight: hover / forward flight / landing (anims are baked in fly_idle, fly_fwd, fly_land) =====
@@ -26563,9 +26578,50 @@ local function transform(char)
 			d.CanQuery = false
 			d.Massless = true
 			-- big visible parts are solid; the hidden sword and tiny bits stay non-colliding
-			local solid = MECH_COLLISION and d.Transparency < 1 and math.max(d.Size.X, d.Size.Y, d.Size.Z) >= 2
-			d.CanCollide = solid
-			if solid then table.insert(solidParts, d) end
+			d.CanCollide = false   -- no mesh collision: the wings (and the rest of the big mesh) never snag on anything
+		end
+	end
+	if MECH_COLLISION then
+		local body = n[443]
+		local bs = body.Size
+		local function mkCol(name, center, size)
+			local col = Instance.new("Part")
+			col.Name = name
+			col.Size = Vector3.new(math.max(size.X, 1), math.max(size.Y, 1), math.max(size.Z, 1))
+			col.Transparency = 1
+			col.Anchored, col.CanQuery, col.CanTouch, col.Massless = false, false, false, true
+			col.CanCollide = true
+			col.CFrame = body.CFrame * CFrame.new(center)
+			local w = Instance.new("WeldConstraint")
+			w.Part0, w.Part1 = body, col
+			w.Parent = col
+			col.Parent = mech
+			table.insert(solidParts, col)
+		end
+		-- torso + two legs placed from the mech's own bones (the wings, backpack and arms never collide)
+		local okCol = pcall(function()
+			local function bp(nm)
+				local b = mech:FindFirstChild(nm, true)
+				assert(b and b:IsA("Bone"), nm)
+				return body.CFrame:PointToObjectSpace(b.WorldPosition)
+			end
+			local bottom = -bs.Y / 2 + COL_BOTTOM_CLEAR
+			local waist, head = bp("Waist"), bp("Head")
+			local tBot = math.min(waist.Y - 1, bottom + 2)
+			local tTop = head.Y + 2
+			mkCol("MechColTorso", Vector3.new((waist.X + head.X) / 2, (tBot + tTop) / 2, (waist.Z + head.Z) / 2),
+				Vector3.new(COL_WIDTH, tTop - tBot, COL_DEPTH))
+			for _, side in ipairs({ "L", "R" }) do
+				local up, foot = bp("UpperLeg." .. side), bp("Foot." .. side)
+				local lTop = up.Y
+				mkCol("MechColLeg" .. side, Vector3.new((up.X + foot.X) / 2, (bottom + lTop) / 2, (up.Z + foot.Z) / 2),
+					Vector3.new(LEG_WIDTH, lTop - bottom, LEG_DEPTH))
+			end
+		end)
+		if not okCol then
+			-- fallback: one slim column
+			local h = bs.Y - COL_BOTTOM_CLEAR - 1
+			mkCol("MechCollider", Vector3.new(0, -bs.Y / 2 + COL_BOTTOM_CLEAR + h / 2, COL_Z), Vector3.new(COL_WIDTH + 1, h, COL_DEPTH + 1))
 		end
 	end
 	mech.Parent = char -- inside the character so the camera never pops in front of it
@@ -26693,6 +26749,11 @@ local function transform(char)
 		return pick()
 	end
 
+	local stepParams = RaycastParams.new()
+	stepParams.FilterType = Enum.RaycastFilterType.Exclude
+	stepParams.FilterDescendantsInstances = { char }
+	local stepCool = 0
+
 	table.insert(cur.conns, RunService.RenderStepped:Connect(function(dt)
 		if not mech.Parent or hum.Health <= 0 then return end
 
@@ -26711,6 +26772,34 @@ local function transform(char)
 			end
 		end
 
+		-- STEP ASSIST: a giant mech walks up small ledges instead of getting stuck on them
+		stepCool = stepCool - dt
+		if STEP_ASSIST and stepCool <= 0 and not cur.flying and not cur.punching and hum.FloorMaterial ~= Enum.Material.Air then
+			local md = hum.MoveDirection
+			if md.Magnitude > 0.1 then
+				pcall(function()
+					local dir = Vector3.new(md.X, 0, md.Z).Unit
+					local pos = hrp.Position
+					local down = workspace:Raycast(pos, Vector3.new(0, -12, 0), stepParams)
+					if not down then return end
+					local feetY = down.Position.Y
+					local low = workspace:Raycast(Vector3.new(pos.X, feetY + 0.7, pos.Z), dir * STEP_REACH, stepParams)
+					if not low or low.Normal.Y > 0.5 then return end
+					if low.Instance.Parent and low.Instance.Parent:FindFirstChildOfClass("Humanoid") then return end
+					local topY = feetY + STEP_MAX
+					if workspace:Raycast(Vector3.new(pos.X, topY + 0.5, pos.Z), dir * STEP_REACH, stepParams) then return end
+					local probe = pos + dir * (low.Distance + 1.2)
+					local floorHit = workspace:Raycast(Vector3.new(probe.X, topY + 0.5, probe.Z), Vector3.new(0, -(STEP_MAX + 0.5), 0), stepParams)
+					if not floorHit or floorHit.Normal.Y < 0.7 then return end
+					local rise = floorHit.Position.Y - feetY
+					if rise > 0.4 and rise <= STEP_MAX then
+						hrp.CFrame = hrp.CFrame + Vector3.new(0, rise + 0.2, 0) + dir * 0.6
+						stepCool = 0.12
+					end
+				end)
+			end
+		end
+
 		-- LOCK: face where the camera looks so side/back walks are usable
 		if lockOn and not cur.flying and not (cur.punching and (cur.actKind == "intro" or cur.actKind == "intro2")) then
 			hum.AutoRotate = false
@@ -26725,7 +26814,7 @@ local function transform(char)
 		-- in the air / landing
 		local st = hum:GetState()
 		if st == Enum.HumanoidStateType.Jumping and os.clock() - (cur.jumpT or 0) > 0.6 and not cur.punching then
-			cur.jumpT = os.clock(); sfx1(SFX_JUMP)
+			cur.jumpT = os.clock()   -- jump sound removed on purpose
 		end
 		if cur.flying or (cur.punching and (cur.actKind == "intro" or cur.actKind == "intro2" or cur.moveRows)) then
 			cur.fallSince = nil          -- the intro / flight move on their own, no fall anim / landing here
@@ -26735,7 +26824,7 @@ local function transform(char)
 			if not cur.airborne and os.clock() - cur.fallSince >= FALL_DELAY then
 				cur.airborne = true
 				cur.airStart = os.clock()
-				FXC.snd("fall", SFX_FALL, 4, 1)
+				-- falling sound removed on purpose
 			end
 		else
 			cur.fallSince = nil
